@@ -214,9 +214,6 @@
             #webcam-wrapper { width: 78px; height: 58px; }
             #title-container { top: 4%; }
         }
-    
-        /* share edition: no camera gestures */
-        .exported-mode #toggle-cam-btn, .exported-mode #webcam-wrapper, .exported-mode #mb-cam, .exported-mode #cam-retry, .exported-mode #gesture-hint { display: none !important; }
     </style><script type="importmap">
         { "imports": { "three": "./liu-assets/three/three.module.min.js", "three/addons/": "./liu-assets/three/addons/" } }
     </script></head><body><div id="loader"><div class="spinner"></div><div class="loader-text">SYSTEM INITIALIZING</div></div><div id="canvas-container"></div><div id="title-container"><h1 id="display-line1" class="title-line">Merry</h1><h1 id="display-line2" class="title-line">Christmas</h1></div><div id="ui-layer"><div id="top-right-controls"><button class="elegant-btn glass-panel" id="fs-btn" onclick="toggleFullScreen()" style="padding: 6px 12px;">⛶ 全屏显示</button><button class="elegant-btn glass-panel" id="toggle-ui-btn" onclick="toggleUI()" style="padding: 6px 12px;">👁 隐藏界面</button></div><div id="left-sidebar"><div class="top-left-panel glass-panel"><div class="ui-title-main">场景定制</div> 
@@ -262,6 +259,10 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
         async function init() {
             if (EXPORTED_DATA) {
                 document.body.classList.add('exported-mode');
+                STATE.cameraVisible = false;
+                document.getElementById('webcam-wrapper').classList.add('camera-hidden');
+                const camBtn = document.getElementById('toggle-cam-btn');
+                if (camBtn) camBtn.innerText = '📷 开启画面';
                 CONFIG = EXPORTED_DATA.config;
                 setTimeout(() => applyTextConfig(EXPORTED_DATA.text.fontKey, EXPORTED_DATA.text.line1, EXPORTED_DATA.text.line2, EXPORTED_DATA.text.size, EXPORTED_DATA.text.color), 100);
             }
@@ -282,7 +283,7 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
                 if(ms){ bgmAudio.src=URL.createObjectURL(ms); if(EXPORTED_DATA) { document.body.addEventListener('click', () => { if(!isMusicPlaying) toggleMusicPlay(); }, { once: true }); } updatePlayBtnUI(false); } 
             } catch(e){console.warn(e);}
             
-            // 分享版已关闭摄像头手势，不再加载 MediaPipe。
+            // 摄像头按需开启：用户点击“开启画面”后再加载 MediaPipe。
             initDraggableTitle();
             
             setMode('TREE');
@@ -290,7 +291,7 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
 
         function initDraggableTitle(){const t=document.getElementById('title-container');let d=false,ox=0,oy=0;const start=e=>{const r=t.getBoundingClientRect();d=true;ox=e.clientX-r.left;oy=e.clientY-r.top;t.style.transform='none';t.style.left=r.left+'px';t.style.top=r.top+'px';};const move=e=>{if(!d)return;const w=window.innerWidth,h=window.innerHeight;t.style.left=Math.max(-30,Math.min(w-60,Math.round(e.clientX-ox)))+'px';t.style.top=Math.max(0,Math.min(h-70,Math.round(e.clientY-oy)))+'px';};t.addEventListener('pointerdown',e=>{try{t.setPointerCapture(e.pointerId)}catch(_){};start(e);});t.addEventListener('pointermove',move);['pointerup','pointercancel','pointerleave'].forEach(n=>t.addEventListener(n,()=>{d=false;}));}
         window.toggleUI=()=> { STATE.uiVisible=!STATE.uiVisible; document.getElementById('left-sidebar').classList.toggle('panel-hidden', !STATE.uiVisible); document.querySelector('.bottom-left-panel').classList.toggle('panel-hidden', !STATE.uiVisible); };
-        window.toggleCameraDisplay=()=> { STATE.cameraVisible=!STATE.cameraVisible; document.getElementById('webcam-wrapper').classList.toggle('camera-hidden', !STATE.cameraVisible); };
+        window.toggleCameraDisplay=()=> { STATE.cameraVisible=!STATE.cameraVisible; document.getElementById('webcam-wrapper').classList.toggle('camera-hidden', !STATE.cameraVisible); const camBtn=document.getElementById('toggle-cam-btn'); if(camBtn) camBtn.innerText=STATE.cameraVisible?'📷 隐藏画面':'📷 开启画面'; if(STATE.cameraVisible && CAM_STATE==='idle' && !camStarting) initMediaPipe(); };
         window.toggleFullScreen=()=> { if(!document.fullscreenElement)document.documentElement.requestFullscreen();else document.exitFullscreen(); };
         function loadTextConfig() { const s=JSON.parse(localStorage.getItem('v16_text_config')); if(s){ document.getElementById('input-line1').value=s.line1||""; document.getElementById('input-line2').value=s.line2||""; document.getElementById('font-select').value=s.fontKey||"style1"; document.getElementById('slider-fontsize').value=s.size||100; document.getElementById('color-picker').value=s.color||"#fceea7"; applyTextConfig(s.fontKey,s.line1,s.line2,s.size,s.color); } else { document.getElementById('input-line1').value="Merry"; document.getElementById('input-line2').value="Christmas"; applyTextConfig("style1","Merry","Christmas",100,"#fceea7"); } }
         window.updateTextConfig=()=> { const k=document.getElementById('font-select').value, l1=document.getElementById('input-line1').value, l2=document.getElementById('input-line2').value, s=document.getElementById('slider-fontsize').value, c=document.getElementById('color-picker').value; localStorage.setItem('v16_text_config',JSON.stringify({fontKey:k,line1:l1,line2:l2,size:s,color:c})); applyTextConfig(k,l1,l2,s,c); };
@@ -487,7 +488,8 @@ window.addEventListener('keydown', (e) => {
         window.applyParticleSettings=()=>{const ph=particleSystem.filter(p=>p.type==='PHOTO');const tr=[];mainGroup.children.forEach(c=>{if(c!==photoMeshGroup)tr.push(c)});tr.forEach(c=>mainGroup.remove(c));particleSystem=[...ph];CONFIG.particles.count=parseInt(document.getElementById('slider-tree').value);CONFIG.particles.dustCount=parseInt(document.getElementById('slider-dust').value);createParticles();createDust();createSnow();};
 
         // ---------- 摄像头 / 手势：带可见状态与重试 ----------
-        let CAM_STATE = 'idle', camStream = null, camStarting = false;
+        let CAM_STATE = 'idle', camStream = null, camStarting = false, mpInitializing = false;
+        let FilesetResolver = null, HandLandmarker = null;
 
         function camHint() {
             switch (CAM_STATE) {
@@ -561,7 +563,29 @@ window.addEventListener('keydown', (e) => {
         }
 
         async function initMediaPipe() {
-            // 分享版已关闭摄像头手势。
+            if (mpInitializing) return;
+            mpInitializing = true;
+            try {
+                const cameraReady = await startCamera();
+                if (!cameraReady) return;
+                if (!FilesetResolver || !HandLandmarker) {
+                    const mp = await import('./liu-assets/mediapipe/vision_bundle.js');
+                    FilesetResolver = mp.FilesetResolver;
+                    HandLandmarker = mp.HandLandmarker;
+                }
+                if (!handLandmarker) {
+                    const v = await FilesetResolver.forVisionTasks("./liu-assets/mediapipe/wasm");
+                    const opts = (delegate) => ({ baseOptions: { modelAssetPath: "./liu-assets/mediapipe/hand_landmarker.task", delegate: delegate }, runningMode: "VIDEO", numHands: 1 });
+                    try { handLandmarker = await HandLandmarker.createFromOptions(v, opts("GPU")); }
+                    catch (errGPU) { console.warn('GPU delegate failed, retry CPU', errGPU); handLandmarker = await HandLandmarker.createFromOptions(v, opts("CPU")); }
+                }
+                predictWebcam();
+            } catch (e) {
+                console.warn('hand model failed', e);
+                setCamState('error', '手势模型加载失败');
+            } finally {
+                mpInitializing = false;
+            }
         }
 
         (function bindCamRetry() {
